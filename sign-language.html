@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sign Language Interpreter</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#15171a;color:#fff;font-family:system-ui,sans-serif}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+header{display:flex;gap:8px;align-items:center;padding:8px 10px;flex-wrap:wrap}
+header h1{font-size:17px;margin:0;flex:1;white-space:nowrap}
+button{font:inherit;font-size:14px;border:0;border-radius:10px;padding:8px 12px;background:#2b2f35;color:#fff;cursor:pointer}
+button.pri,button.on{background:#ff9a3c;color:#1a1208;font-weight:600}
+button:disabled{opacity:.55}
+#wrap{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;padding:0 8px;position:relative}
+canvas{max-width:100%;max-height:100%;border-radius:10px;background:#000}
+#start{position:absolute;inset:0 8px;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;text-align:center;padding:24px;background:#15171a;border-radius:10px}
+#start h2{margin:0;font-size:24px}
+#start p{margin:0;color:#bbb;max-width:360px}
+.panel{background:#1d2024;padding:10px 12px 14px;text-align:center}
+.big{font-size:54px;font-weight:700;line-height:1;color:#ff9a3c;min-height:56px}
+.bar{height:6px;background:#2b2f35;border-radius:3px;margin:8px auto;max-width:320px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:#ff9a3c}
+#txt{min-height:44px;font-size:24px;letter-spacing:2px;word-break:break-all;margin:6px 0}
+.row{display:flex;gap:6px;justify-content:center;flex-wrap:wrap}
+.hint{color:#ccc;font-size:14px;margin:6px 0}
+.dbg{color:#777;font-size:11px;margin-top:8px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>🤟 Sign Interpreter</h1>
+  <button id="tabI" class="on">Interpret</button>
+  <button id="tabP">Practice</button>
+  <button id="bFlip" hidden>🔄</button>
+</header>
+<div id="wrap">
+  <canvas id="cv" width="640" height="480"></canvas>
+  <div id="start">
+    <h2>Fingerspelling (ASL)</h2>
+    <p>Show one hand to the camera and hold a letter for about a second. Everything runs on your device.</p>
+    <button id="go" class="pri" disabled>Loading hand tracker…</button>
+    <p id="err" style="color:#ff8a80"></p>
+  </div>
+</div>
+
+<div id="pI" class="panel">
+  <div class="big" id="liveI">–</div>
+  <div class="bar"><i id="barI"></i></div>
+  <div id="txt"></div>
+  <div class="row">
+    <button id="bSp">Space</button><button id="bBk">⌫</button><button id="bCl">Clear</button><button id="bSay" class="pri">🔊 Speak</button>
+  </div>
+</div>
+
+<div id="pP" class="panel" hidden>
+  <div class="hint">Make this sign:</div>
+  <div class="big" id="target">A</div>
+  <div class="hint" id="how"></div>
+  <div class="bar"><i id="barP"></i></div>
+  <div class="hint" id="fb">You see: –</div>
+  <div class="row"><button id="bSkip">Skip</button><span id="score" style="align-self:center;color:#ccc">Score 0 · Streak 0</span></div>
+</div>
+<div class="dbg" id="dbg" style="text-align:center"></div>
+<video id="vid" playsinline muted hidden></video>
+
+<script type="module">
+const $=i=>document.getElementById(i);
+const cv=$('cv'),ctx=cv.getContext('2d'),vid=$('vid');
+const BASE='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const HOLD=900;
+const HOW={
+  A:'Make a fist with the thumb resting along the side.',
+  B:'Fingers straight up and together, thumb folded across the palm.',
+  C:'Curve all fingers and the thumb into a C shape.',
+  D:'Index finger up; the other fingers curl to touch the thumb.',
+  F:'Touch thumb and index tips (like OK), the other three fingers up.',
+  I:'Fist with only the pinky finger up.',
+  K:'Index and middle fingers up, thumb touching the base of the middle finger.',
+  L:'Index finger up and thumb out to make an L.',
+  O:'Round all your fingertips to meet the thumb, forming an O.',
+  U:'Index and middle fingers up, held together.',
+  V:'Index and middle fingers up, spread apart.',
+  W:'Index, middle and ring fingers up and spread apart.',
+  Y:'Thumb and pinky out, the other fingers curled.',
+  ILY:'Thumb, index and pinky out: “I love you”.'
+};
+const SIGNS=Object.keys(HOW);
+const BONES=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+let mode='I',mirror=true,facing='user',running=false,lm=null,lastSeen=0,lastT=-1,landmarker=null;
+let hist=[],cand=null,candT=0,lockedSign=null,target='A',score=0,streak=0,text='',dbgTxt='';
+
+(async()=>{
+  try{
+    const mp=await import(BASE+'/vision_bundle.mjs');
+    const files=await mp.FilesetResolver.forVisionTasks(BASE+'/wasm');
+    const mk=d=>mp.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numHands:1});
+    try{landmarker=await mk('GPU')}catch(e){landmarker=await mk('CPU')}
+    $('go').disabled=false;$('go').textContent='Start camera';
+  }catch(e){$('err').textContent='Could not load the hand tracker. Check your internet connection and reload.'}
+})();
+
+async function startCam(){
+  if(vid.srcObject)vid.srcObject.getTracks().forEach(t=>t.stop());
+  const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
+  vid.srcObject=s;await vid.play();
+  cv.width=vid.videoWidth;cv.height=vid.videoHeight;mirror=facing==='user';
+}
+$('go').onclick=async()=>{
+  try{await startCam();$('start').hidden=true;$('bFlip').hidden=false;running=true;requestAnimationFrame(loop)}
+  catch(e){$('err').textContent='Camera unavailable. Allow camera access and open the page over https.'}
+};
+$('bFlip').onclick=async()=>{facing=facing==='user'?'environment':'user';try{await startCam()}catch(e){}};
+
+// ---- classifier: only distances and ratios, so it works at any hand rotation ----
+function classify(P){
+  const d=(a,b)=>Math.hypot(P[a].x-P[b].x,P[a].y-P[b].y),palm=d(0,9)||1,t=(a,b)=>d(a,b)/palm;
+  const st=f=>{const r=d(f[0],f[3])/((d(f[0],f[1])+d(f[1],f[2])+d(f[2],f[3]))||1);return r>.88?'E':r<.62?'C':'M'};
+  const [i,m,r,p]=[[5,6,7,8],[9,10,11,12],[13,14,15,16],[17,18,19,20]].map(st);
+  const tOut=t(4,5),out=tOut>.95,spread=d(8,12)/(d(5,9)||1);
+  dbgTxt='Fingers '+[i,m,r,p].join(' ')+' · thumb '+tOut.toFixed(2)+' · spread '+spread.toFixed(2)+' · 4-8 '+t(4,8).toFixed(2)+' · 4-12 '+t(4,12).toFixed(2);
+  const noI=i!=='E',noM=m!=='E',noR=r!=='E',noP=p!=='E';
+  if(out&&p==='E'&&i==='E'&&noM&&noR)return 'ILY';
+  if(out&&p==='E'&&noI&&noM&&noR)return 'Y';
+  if(!out&&p==='E'&&noI&&noM&&noR)return 'I';
+  if(out&&i==='E'&&noM&&noR&&noP)return 'L';
+  if(t(4,8)<.35&&m==='E'&&r==='E'&&p==='E')return 'F';
+  if(t(4,8)<.3&&noI&&noM&&noR&&noP&&t(4,12)<.7)return 'O';
+  if(i==='E'&&noM&&noR&&noP&&t(4,12)<.5)return 'D';
+  if(i==='E'&&m==='E'&&noR&&noP){if(t(4,10)<.35)return 'K';return spread>1.5?'V':'U'}
+  if(i==='E'&&m==='E'&&r==='E'&&noP)return 'W';
+  if(i==='E'&&m==='E'&&r==='E'&&p==='E'&&!out)return 'B';
+  if(i==='M'&&m==='M'&&r==='M'&&p==='M'&&t(4,8)>.4)return 'C';
+  if(i==='C'&&m==='C'&&r==='C'&&p==='C'&&t(4,12)>.55)return 'A';
+  return null;
+}
+
+function pt(i){const p=lm[i];return{x:(mirror?1-p.x:p.x)*cv.width,y:p.y*cv.height}}
+function setT(el,s){if(el.textContent!==s)el.textContent=s}
+function newTarget(){let n;do{n=SIGNS[Math.floor(Math.random()*SIGNS.length)]}while(n===target&&SIGNS.length>1);target=n;setT($('target'),n==='ILY'?'🤟':n);setT($('how'),HOW[n])}
+function commit(s){
+  if(mode==='I'){
+    text+=s==='ILY'?'❤ ':s;setT($('txt'),text);
+  }else if(s===target){
+    score++;streak++;setT($('score'),'Score '+score+' · Streak '+streak);setT($('fb'),'✅ Correct!');
+    lockedSign=s;setTimeout(newTarget,900);
+  }
+}
+
+function loop(now){
+  if(!running)return;
+  if(vid.currentTime!==lastT){
+    lastT=vid.currentTime;
+    try{const r=landmarker.detectForVideo(vid,now);if(r.landmarks&&r.landmarks.length){lm=r.landmarks[0];lastSeen=now}}catch(e){}
+  }
+  const seen=lm&&now-lastSeen<350;
+  ctx.save();if(mirror){ctx.translate(cv.width,0);ctx.scale(-1,1)}ctx.drawImage(vid,0,0,cv.width,cv.height);ctx.restore();
+
+  let sign=null;
+  if(seen){
+    const P=lm.map((_,i)=>pt(i));
+    hist.push(classify(P));if(hist.length>7)hist.shift();
+    const c={};hist.forEach(h=>{if(h)c[h]=(c[h]||0)+1});
+    let best=0;for(const k in c)if(c[k]>best){best=c[k];sign=k}
+    if(best<4)sign=null;
+    ctx.lineWidth=3;ctx.strokeStyle='rgba(255,255,255,.8)';
+    ctx.beginPath();BONES.forEach(b=>{ctx.moveTo(P[b[0]].x,P[b[0]].y);ctx.lineTo(P[b[1]].x,P[b[1]].y)});ctx.stroke();
+    ctx.fillStyle='#ff9a3c';P.forEach(p=>{ctx.beginPath();ctx.arc(p.x,p.y,4,0,7);ctx.fill()});
+  }else{hist=[];dbgTxt=''}
+
+  if(sign!==cand){cand=sign;candT=now;if(sign!==lockedSign)lockedSign=null}
+  if(!seen){cand=null;lockedSign=null}
+  const goal=mode==='P'?target:null;
+  const counts=sign&&(!goal||sign===goal);
+  const held=counts?Math.min(1,(now-candT)/HOLD):0;
+  if(counts&&held>=1&&sign!==lockedSign){lockedSign=sign;commit(sign)}
+
+  const label=sign?(sign==='ILY'?'🤟':sign):'–';
+  if(mode==='I'){setT($('liveI'),label);$('barI').style.width=held*100+'%'}
+  else{
+    $('barP').style.width=held*100+'%';
+    if(!$('fb').textContent.startsWith('✅')||sign)setT($('fb'),sign?(sign===target?'Hold it…':'You see: '+label+' — try again'):'You see: –');
+  }
+  setT($('dbg'),dbgTxt);
+  requestAnimationFrame(loop);
+}
+
+function setMode(m){
+  mode=m;$('tabI').className=m==='I'?'on':'';$('tabP').className=m==='P'?'on':'';
+  $('pI').hidden=m!=='I';$('pP').hidden=m!=='P';lockedSign=null;cand=null;
+  if(m==='P')newTarget();
+}
+$('tabI').onclick=()=>setMode('I');$('tabP').onclick=()=>{streak=0;setT($('score'),'Score '+score+' · Streak 0');setMode('P')};
+$('bSkip').onclick=()=>{streak=0;setT($('score'),'Score '+score+' · Streak 0');newTarget()};
+$('bSp').onclick=()=>{text+=' ';setT($('txt'),text)};
+$('bBk').onclick=()=>{text=Array.from(text).slice(0,-1).join('');setT($('txt'),text)};
+$('bCl').onclick=()=>{text='';setT($('txt'),'')};
+$('bSay').onclick=()=>{if(text.trim()&&window.speechSynthesis){speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(text.toLowerCase()))}};
+setT($('how'),HOW[target]);
+</script>
+</body>
+</html>
