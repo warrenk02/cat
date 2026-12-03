@@ -96,7 +96,7 @@ let hist=[],cand=null,candT=0,lockedSign=null,target='A',score=0,streak=0,text='
 (async()=>{
   try{
     const SRC=[BASE,'https://unpkg.com/@mediapipe/tasks-vision@0.10.14','https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21'];
-    const MODELS=[MODEL,'https://storage.googleapis.com/mediapipe-assets/hand_landmarker.task'];
+    const MODELS=['./hand_landmarker.task',MODEL,'https://storage.googleapis.com/mediapipe-assets/hand_landmarker.task'];
     let lastErr='';
     for(const b of SRC){
       let mp,files;
@@ -111,6 +111,17 @@ let hist=[],cand=null,candT=0,lockedSign=null,target='A',score=0,streak=0,text='
         }
       }
     }
+    try{ // backup tracker: its model file ships inside the jsDelivr package, so no Google storage needed
+      const LB='https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240';
+      await new Promise((ok,no)=>{const s=document.createElement('script');s.src=LB+'/hands.js';s.crossOrigin='anonymous';s.onload=ok;s.onerror=()=>no(new Error('hands.js failed to load'));document.head.appendChild(s)});
+      const h=new Hands({locateFile:f=>LB+'/'+f});
+      h.setOptions({maxNumHands:1,modelComplexity:1,minDetectionConfidence:.6,minTrackingConfidence:.5});
+      let last=[],busy=false;
+      h.onResults(r=>{last=r.multiHandLandmarks||[];busy=false});
+      await h.initialize();
+      landmarker={detectForVideo(v){if(!busy){busy=true;h.send({image:v}).catch(()=>{busy=false})}return{landmarks:last}}};
+      $('go').disabled=false;$('go').textContent='Start camera';return;
+    }catch(e){lastErr+=' | backup: '+(e&&e.message||e)}
     throw new Error(lastErr);
   }catch(e){$('err').textContent='Could not load the hand tracker. '+(e&&e.message||'')}
 })();
