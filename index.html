@@ -66,6 +66,7 @@ const RINGS=[
   {n:'Rose gold',m:'rose',t:1},
   {n:'Black band',m:'black',t:1.2},
   {n:'Wide gold',m:'gold',t:1.9},
+  {n:'Halo marquise',m:'silver',halo:1,t:2.4},
   {n:'Diamond',m:'silver',g:'#eaf7ff',d:1},
   {n:'Ruby',m:'gold',g:'#d3213a'},
   {n:'Emerald',m:'gold',g:'#1f9d63'},
@@ -92,8 +93,65 @@ function gem(c,r,col,diamond){
   c.closePath();c.stroke();
   c.fillStyle='rgba(255,255,255,.85)';c.beginPath();c.ellipse(-r*.35,-r*.4,r*.2,r*.1,-.6,0,7);c.fill();
 }
+// marquise (pointed oval) with a halo of small diamonds, long axis along the finger (x axis)
+function bz(t,a,b,c2,d){const u=1-t;return u*u*u*a+3*u*u*t*b+3*u*t*t*c2+t*t*t*d}
+function marq(c,L,H){
+  c.beginPath();c.moveTo(-L/2,0);
+  c.bezierCurveTo(-L*.2,-H*1.3,L*.2,-H*1.3,L/2,0);
+  c.bezierCurveTo(L*.2,H*1.3,-L*.2,H*1.3,-L/2,0);c.closePath();
+}
+function stoneHalo(c,W,mt){
+  const L=W*.95,H=W*.27,LL=L*1.32,HH=H*1.32;
+  const g=c.createLinearGradient(-LL/2,-HH,LL/2,HH);
+  g.addColorStop(0,mt[0]);g.addColorStop(.5,mt[1]);g.addColorStop(1,mt[2]);
+  c.fillStyle=g;marq(c,LL+W*.06,HH+W*.04);c.fill();
+  // halo diamonds
+  const L2=L*1.2,H2=H*1.2;
+  c.fillStyle='#fff';c.strokeStyle='rgba(60,80,110,.35)';c.lineWidth=Math.max(.5,W*.012);
+  [-1,1].forEach(s=>{
+    for(let i=s<0?1:0;i<=(s<0?11:12);i++){
+      const t=i/12,x=bz(t,-L2/2,-L2*.2,L2*.2,L2/2),y=s*bz(t,0,-1.3*H2,-1.3*H2,0);
+      c.beginPath();c.arc(x,y,W*.042,0,7);c.fill();c.stroke();
+    }
+  });
+  // centre stone
+  const sg=c.createLinearGradient(-L/2,-H,L/2,H);
+  sg.addColorStop(0,'#ffffff');sg.addColorStop(.5,'#e4f1ff');sg.addColorStop(1,'#b9d6f5');
+  c.fillStyle=sg;marq(c,L,H);c.fill();
+  c.strokeStyle='rgba(90,125,175,.6)';c.lineWidth=Math.max(.6,W*.014);
+  c.beginPath();
+  c.moveTo(-L/2,0);c.lineTo(-L*.12,-H*.9);c.lineTo(L/2,0);c.lineTo(-L*.12,H*.9);c.closePath();
+  c.moveTo(-L*.12,-H*.9);c.lineTo(-L*.12,H*.9);
+  c.moveTo(-L*.3,0);c.lineTo(0,-H*.4);c.lineTo(L*.3,0);c.lineTo(0,H*.4);c.closePath();
+  c.stroke();
+  c.fillStyle='rgba(255,255,255,.9)';c.beginPath();c.ellipse(-L*.2,-H*.35,L*.09,H*.12,-.4,0,7);c.fill();
+  // prongs
+  c.fillStyle=mt[0];c.strokeStyle='rgba(0,0,0,.3)';
+  [[-L/2,0],[L/2,0],[-L*.05,-H*.95],[-L*.05,H*.95]].forEach(p=>{c.beginPath();c.arc(p[0],p[1],W*.04,0,7);c.fill();c.stroke()});
+}
+// split shank: two pave strands on each side that join into one band
+function drawSplit(c,R,W){
+  const mt=METAL[R.m];
+  const gr=c.createLinearGradient(0,-W/2,0,W/2);
+  gr.addColorStop(0,mt[1]);gr.addColorStop(.5,mt[0]);gr.addColorStop(1,mt[2]);
+  c.save();c.shadowColor='rgba(0,0,0,.4)';c.shadowBlur=W*.1;c.shadowOffsetY=W*.03;
+  c.strokeStyle=gr;c.lineWidth=W*.075;c.lineCap='round';
+  [-1,1].forEach(s=>[-1,1].forEach(i=>{
+    c.beginPath();c.moveTo(i*W*.2,s*W*.3);c.quadraticCurveTo(i*W*.32,s*W*.42,i*W*.04,s*W*.58);c.stroke();
+  }));
+  c.restore();
+  c.fillStyle='rgba(255,255,255,.9)';
+  [-1,1].forEach(s=>[-1,1].forEach(i=>{
+    for(let u=.05;u<1;u+=.13){
+      const v=1-u,x=v*v*i*W*.2+2*v*u*i*W*.32+u*u*i*W*.04,y=v*v*s*W*.3+2*v*u*s*W*.42+u*u*s*W*.58;
+      c.beginPath();c.arc(x,y,W*.02,0,7);c.fill();
+    }
+  }));
+  stoneHalo(c,W,mt);
+}
 // ring seen from above: band runs across the finger (y axis), thickness along the finger (x axis)
 function drawBand(c,R,W,T){
+  if(R.halo){drawSplit(c,R,W);return}
   const mt=METAL[R.m];
   c.save();
   c.shadowColor='rgba(0,0,0,.4)';c.shadowBlur=W*.12;c.shadowOffsetY=W*.03;
@@ -115,6 +173,10 @@ function drawBand(c,R,W,T){
 function thumb(c,R){
   const mt=METAL[R.m];
   const g=c.createLinearGradient(0,0,60,60);g.addColorStop(0,mt[0]);g.addColorStop(.5,mt[1]);g.addColorStop(1,mt[2]);
+  if(R.halo){
+    c.strokeStyle=g;c.lineWidth=4;c.beginPath();c.arc(30,40,17,0,7);c.stroke();
+    c.save();c.translate(30,20);c.rotate(-Math.PI/2);stoneHalo(c,34,mt);c.restore();return;
+  }
   c.strokeStyle=g;c.lineWidth=R.t>1.5?9:5;c.beginPath();c.arc(30,38,17,0,7);c.stroke();
   if(R.g){c.save();c.translate(30,17);gem(c,8,R.g,R.d);c.restore()}
 }
