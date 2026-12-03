@@ -95,12 +95,24 @@ let hist=[],cand=null,candT=0,lockedSign=null,target='A',score=0,streak=0,text='
 
 (async()=>{
   try{
-    const mp=await import(BASE+'/vision_bundle.mjs');
-    const files=await mp.FilesetResolver.forVisionTasks(BASE+'/wasm');
-    const mk=d=>mp.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numHands:1});
-    try{landmarker=await mk('GPU')}catch(e){landmarker=await mk('CPU')}
-    $('go').disabled=false;$('go').textContent='Start camera';
-  }catch(e){$('err').textContent='Could not load the hand tracker. Check your internet connection and reload.'}
+    const SRC=[BASE,'https://unpkg.com/@mediapipe/tasks-vision@0.10.14','https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21'];
+    const MODELS=[MODEL,'https://storage.googleapis.com/mediapipe-assets/hand_landmarker.task'];
+    let lastErr='';
+    for(const b of SRC){
+      let mp,files;
+      try{mp=await import(b+'/vision_bundle.mjs');files=await mp.FilesetResolver.forVisionTasks(b+'/wasm')}
+      catch(e){lastErr='library '+b.split('/')[2]+': '+(e&&e.message||e);continue}
+      for(const m of MODELS){
+        for(const d of ['GPU','CPU']){
+          try{
+            landmarker=await mp.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:m,delegate:d},runningMode:'VIDEO',numHands:1});
+            $('go').disabled=false;$('go').textContent='Start camera';return;
+          }catch(e){lastErr='model '+m.split('/')[2]+' ('+d+'): '+(e&&e.message||e)}
+        }
+      }
+    }
+    throw new Error(lastErr);
+  }catch(e){$('err').textContent='Could not load the hand tracker. '+(e&&e.message||'')}
 })();
 
 async function startCam(){
