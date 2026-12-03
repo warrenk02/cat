@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ring Try-On AR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#15171a;color:#fff;font-family:system-ui,sans-serif}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+header{display:flex;gap:8px;align-items:center;padding:8px 10px;flex-wrap:wrap}
+header h1{font-size:17px;margin:0;flex:1;white-space:nowrap}
+button{font:inherit;font-size:14px;border:0;border-radius:10px;padding:8px 12px;background:#2b2f35;color:#fff;cursor:pointer}
+button.pri{background:#ff9a3c;color:#1a1208;font-weight:600}
+button:disabled{opacity:.55}
+#wrap{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;padding:0 8px;position:relative}
+canvas#cv{max-width:100%;max-height:100%;border-radius:10px;background:#000}
+#start{position:absolute;inset:0 8px;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;text-align:center;padding:24px;background:#15171a;border-radius:10px}
+#start h2{margin:0;font-size:24px}
+#start p{margin:0;color:#bbb;max-width:340px}
+#status{font-size:13px;color:#ccc;text-align:center;padding:6px 10px;min-height:30px}
+#size{display:flex;gap:10px;align-items:center;justify-content:center;font-size:13px;color:#bbb;padding:0 14px 4px}
+#size input{flex:1;max-width:260px}
+#cat{display:flex;gap:8px;overflow-x:auto;padding:8px 10px 12px;background:#1d2024}
+.it{flex:0 0 auto;width:78px;padding:6px 4px;background:#2b2f35;border-radius:12px;font-size:11px;text-align:center;border:2px solid transparent}
+.it.on{border-color:#ff9a3c}
+.it canvas{width:60px;height:60px;display:block;margin:0 auto 2px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>💍 Ring Try-On</h1>
+  <button id="bFlip" hidden>🔄 Flip camera</button>
+  <button id="bSave" class="pri" hidden>Save photo</button>
+</header>
+<div id="wrap">
+  <canvas id="cv" width="640" height="480"></canvas>
+  <div id="start">
+    <h2>Try on a ring</h2>
+    <p>Show the back of your hand to the camera. Your ring finger is found automatically, then pick a ring below.</p>
+    <button id="go" class="pri" disabled>Loading hand tracker…</button>
+    <p id="err" style="color:#ff8a80"></p>
+  </div>
+</div>
+<div id="status">&nbsp;</div>
+<div id="size" hidden>Size <input id="sz" type="range" min="70" max="140" value="100"></div>
+<div id="cat"></div>
+<video id="vid" playsinline muted hidden></video>
+
+<script type="module">
+const $=i=>document.getElementById(i);
+const cv=$('cv'),ctx=cv.getContext('2d'),vid=$('vid');
+const BASE='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODEL='https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+
+const METAL={
+  gold:['#fff1b8','#e0b33a','#8a6516'],
+  silver:['#ffffff','#c9ced6','#6d737c'],
+  rose:['#ffe3da','#e3a08c','#8e5648'],
+  black:['#8a8f98','#2a2d33','#0a0b0d']
+};
+const RINGS=[
+  {n:'Gold band',m:'gold',t:1},
+  {n:'Silver band',m:'silver',t:1},
+  {n:'Rose gold',m:'rose',t:1},
+  {n:'Black band',m:'black',t:1.2},
+  {n:'Wide gold',m:'gold',t:1.9},
+  {n:'Diamond',m:'silver',g:'#eaf7ff',d:1},
+  {n:'Ruby',m:'gold',g:'#d3213a'},
+  {n:'Emerald',m:'gold',g:'#1f9d63'},
+  {n:'Sapphire',m:'silver',g:'#2a5bd7'}
+];
+let ring=0,mirror=true,facing='user',running=false,lm=null,lastSeen=0,sm=null,lastT=-1,landmarker=null;
+
+function shade(hex,k){ // lighten (k>0) or darken (k<0)
+  const n=parseInt(hex.slice(1),16);
+  let r=n>>16,g=n>>8&255,b=n&255;
+  const f=v=>Math.max(0,Math.min(255,Math.round(k>0?v+(255-v)*k:v*(1+k))));
+  return `rgb(${f(r)},${f(g)},${f(b)})`;
+}
+function gem(c,r,col,diamond){
+  const g=c.createRadialGradient(-r*.3,-r*.3,r*.1,0,0,r);
+  g.addColorStop(0,shade(col,.7));g.addColorStop(.55,col);g.addColorStop(1,shade(col,-.45));
+  c.fillStyle=g;c.beginPath();c.arc(0,0,r,0,7);c.fill();
+  c.strokeStyle='rgba(255,255,255,.55)';c.lineWidth=Math.max(.6,r*.06);
+  c.beginPath();
+  for(let i=0;i<8;i++){const a=i*Math.PI/4;c.moveTo(Math.cos(a)*r*.45,Math.sin(a)*r*.45);c.lineTo(Math.cos(a)*r,Math.sin(a)*r)}
+  c.stroke();
+  c.beginPath();
+  for(let i=0;i<8;i++){const a=i*Math.PI/4+Math.PI/8;i?c.lineTo(Math.cos(a)*r*.45,Math.sin(a)*r*.45):c.moveTo(Math.cos(a)*r*.45,Math.sin(a)*r*.45)}
+  c.closePath();c.stroke();
+  c.fillStyle='rgba(255,255,255,.85)';c.beginPath();c.ellipse(-r*.35,-r*.4,r*.2,r*.1,-.6,0,7);c.fill();
+}
+// ring seen from above: band runs across the finger (y axis), thickness along the finger (x axis)
+function drawBand(c,R,W,T){
+  const mt=METAL[R.m];
+  c.save();
+  c.shadowColor='rgba(0,0,0,.4)';c.shadowBlur=W*.12;c.shadowOffsetY=W*.03;
+  const gr=c.createLinearGradient(-T/2,0,T/2,0);
+  gr.addColorStop(0,mt[1]);gr.addColorStop(.3,mt[0]);gr.addColorStop(.62,mt[1]);gr.addColorStop(1,mt[2]);
+  c.fillStyle=gr;c.beginPath();
+  if(c.roundRect)c.roundRect(-T/2,-W/2,T,W,T*.45);else c.rect(-T/2,-W/2,T,W);
+  c.fill();
+  c.restore();
+  c.strokeStyle='rgba(0,0,0,.25)';c.lineWidth=Math.max(1,W*.025);
+  c.beginPath();c.moveTo(-T/2,-W/2);c.lineTo(-T/2,W/2);c.moveTo(T/2,-W/2);c.lineTo(T/2,W/2);c.stroke();
+  if(R.g){
+    const r=W*.36;
+    c.fillStyle=mt[1];
+    [[1,1],[1,-1],[-1,1],[-1,-1]].forEach(p=>{c.beginPath();c.arc(p[0]*r*.82,p[1]*r*.82,W*.06,0,7);c.fill()});
+    gem(c,r,R.g,R.d);
+  }
+}
+function thumb(c,R){
+  const mt=METAL[R.m];
+  const g=c.createLinearGradient(0,0,60,60);g.addColorStop(0,mt[0]);g.addColorStop(.5,mt[1]);g.addColorStop(1,mt[2]);
+  c.strokeStyle=g;c.lineWidth=R.t>1.5?9:5;c.beginPath();c.arc(30,38,17,0,7);c.stroke();
+  if(R.g){c.save();c.translate(30,17);gem(c,8,R.g,R.d);c.restore()}
+}
+RINGS.forEach((R,i)=>{
+  const b=document.createElement('div');b.className='it'+(i===0?' on':'');
+  const t=document.createElement('canvas');t.width=t.height=120;
+  const c=t.getContext('2d');c.scale(2,2);thumb(c,R);
+  b.appendChild(t);b.appendChild(document.createTextNode(R.n));
+  b.onclick=()=>{ring=i;document.querySelectorAll('.it').forEach((e,j)=>e.classList.toggle('on',j===i))};
+  $('cat').appendChild(b);
+});
+
+// load the hand tracker
+(async()=>{
+  try{
+    const mp=await import(BASE+'/vision_bundle.mjs');
+    const files=await mp.FilesetResolver.forVisionTasks(BASE+'/wasm');
+    const mk=d=>mp.HandLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numHands:1});
+    try{landmarker=await mk('GPU')}catch(e){landmarker=await mk('CPU')}
+    $('go').disabled=false;$('go').textContent='Start camera';
+  }catch(e){$('err').textContent='Could not load the hand tracker. Check your internet connection and reload.'}
+})();
+
+async function startCam(){
+  if(vid.srcObject)vid.srcObject.getTracks().forEach(t=>t.stop());
+  const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
+  vid.srcObject=s;await vid.play();
+  cv.width=vid.videoWidth;cv.height=vid.videoHeight;
+  mirror=facing==='user';
+}
+$('go').onclick=async()=>{
+  try{
+    await startCam();
+    $('start').hidden=true;$('bFlip').hidden=false;$('bSave').hidden=false;$('size').hidden=false;
+    running=true;requestAnimationFrame(loop);
+  }catch(e){$('err').textContent='Camera unavailable. Allow camera access and open the page over https.'}
+};
+$('bFlip').onclick=async()=>{facing=facing==='user'?'environment':'user';sm=null;try{await startCam()}catch(e){}};
+$('bSave').onclick=()=>{
+  draw(false);
+  cv.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='ring-tryon.png';a.click()});
+};
+
+function detect(now){
+  if(vid.currentTime===lastT)return;
+  lastT=vid.currentTime;
+  const r=landmarker.detectForVideo(vid,now);
+  if(r.landmarks&&r.landmarks.length){lm=r.landmarks[0];lastSeen=now}
+}
+function pt(i){const p=lm[i];return{x:(mirror?1-p.x:p.x)*cv.width,y:p.y*cv.height}}
+function lerpA(a,b,k){let d=b-a;while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;return a+d*k}
+
+function draw(ui){
+  const w=cv.width,h=cv.height;
+  ctx.save();
+  if(mirror){ctx.translate(w,0);ctx.scale(-1,1)}
+  ctx.drawImage(vid,0,0,w,h);
+  ctx.restore();
+  if(sm&&sm.show){
+    const sz=$('sz').value/100,W=sm.len*.46*sz,T=W*.42*(RINGS[ring].t);
+    ctx.save();ctx.translate(sm.x,sm.y);ctx.rotate(sm.a);
+    drawBand(ctx,RINGS[ring],W,T);
+    ctx.restore();
+    if(ui){ // small marker so you can see the finger was found
+      ctx.strokeStyle='rgba(255,154,60,.9)';ctx.lineWidth=3;
+      ctx.beginPath();ctx.arc(sm.x,sm.y,W*.95,0,7);ctx.setLineDash([6,6]);ctx.stroke();ctx.setLineDash([]);
+    }
+  }
+}
+
+function loop(now){
+  if(!running)return;
+  try{detect(now)}catch(e){}
+  const seen=lm&&now-lastSeen<350;
+  if(seen){
+    const a=pt(13),b=pt(14);
+    const len=Math.hypot(b.x-a.x,b.y-a.y);
+    const tx=a.x+(b.x-a.x)*.4,ty=a.y+(b.y-a.y)*.4,ta=Math.atan2(b.y-a.y,b.x-a.x);
+    if(!sm)sm={x:tx,y:ty,a:ta,len:len};
+    const k=.45;
+    sm.x+=(tx-sm.x)*k;sm.y+=(ty-sm.y)*k;sm.a=lerpA(sm.a,ta,k);sm.len+=(len-sm.len)*k;
+    sm.show=len>12;
+  }else if(sm){sm.show=false}
+  const st=$('status');
+  const msg=seen?'Ring finger detected ✓  Pick a ring below, or use the size slider.':'Show the back of your hand to the camera 🖐';
+  if(st.textContent!==msg)st.textContent=msg;
+  draw(true);
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
